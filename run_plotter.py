@@ -1,22 +1,28 @@
+# SSCREE Engine
+# Copyright (c) 2026 Haley Hao. Licensed under the MIT License.
+
 import lib.strain_plotter as sp
 
-# =================== EXAMPLE USAGE ====================
+def main():
+    # --- File Pathways ---
+    VARIANT_FILE = "data/variant_list.txt"
+    STRUCTURE_FILE = "data/ttr_alphafold_homotetramer.pdb"
+    OUTPUT_IMAGE = "outputs/beeswarm_plot.jpg"
+    
+    # --- Plotting Grid Parameters ---
+    CATEGORY = "protein"
+    MAX_VARIANTS_PER_ROW = 30  # Controls chunk size. (e.g., 30 variants / 15 = 2 rows)
 
-sp.run_pipeline(
-    variant_file_path="data/variant_list.txt",
-    structure_path="data/TTR_alphafold_homotetramer.pdb",
-    output_path="/Users/apple/Desktop/beeswarm_plot.png",
-    strain_category="protein",
-    default_chain="chain A"
-)
+    print(f"Starting batch analysis on {VARIANT_FILE}...")
+    
+    sp.run_pipeline(
+        variant_file_path=VARIANT_FILE,
+        structure_path=STRUCTURE_FILE,
+        output_path=OUTPUT_IMAGE,
+        strain_category=CATEGORY,
+        default_chain="chain A",
+        max_variants_per_row=MAX_VARIANTS_PER_ROW,
+    )
 
-# ======================================================
-
-# ===================== TEMPLATE =======================
-# sp.run_pipeline(
-#     variant_file_path="data/variant_list.txt",
-#     structure_path="data/TTR_alphafold_homotetramer.pdb",
-#     output_path=f"outputs/beeswarm_plot.png",
-#     strain_category="protein",
-#     default_chain="chain A"
-# )
+if __name__ == "__main__":
+    main()
