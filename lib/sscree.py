@@ -1,3 +1,6 @@
+# SSCREE Engine
+# Copyright (c) 2026 Haley Hao. Licensed under the MIT License.
+
 """
 SSCREE: Steric Strain Calculation and Repulsive Energy Estimation
 -----------------------------------------------------------------
@@ -9,22 +12,7 @@ and calculating repulsive strain across amino acid rotamers.
 import math
 import re
 import time
-from dataclasses import dataclass
 from pymol import cmd, stored
-
-
-@dataclass
-class StrainParameters:
-    # --- User-configurable parameters for steric strain calculations ---
-
-    # Default setting for including hydrogen atoms in steric clash calculations
-    include_hydrogen_atoms: bool = False
-
-    # Computational cutoff for steric clashes (in Angstroms)
-    search_distance: float = 5.0 # 5 Angstroms is a reasonable distance to capture potential steric clashes without excessive computation time
-
-    # Standard distance tolerance is 0.4 Angstroms due to flexible backbones
-    buffer: float = 0.4 # 0.4 Angstroms is standard for steric clash calculations to account for minor deviations in atomic positions and flexibility in the protein structure
 
 
 class StrainCalculator:
@@ -32,16 +20,32 @@ class StrainCalculator:
         'ALA','ARG','ASP','ASN','CYS','GLU','GLN','GLY','HIS','ILE',
         'LEU','LYS','MET','PHE','PRO','SER','THR','TRP','TYR','VAL'
     )
+    VDW_RADII_OF_ATOMS = {
+        "C": 1.70,
+        "H": 1.20,
+        "N": 1.55,
+        "O": 1.52,
+        "S": 1.80,
+    }
 
     def __init__(self):
-        self.params = StrainParameters()
         self.pathway = None
 
         print("-" * 20)
         print("NOTE: Starting this calculate_strain_value script reinitializes everything.\n")
         print("Type 'help' for instructions on how to use this script.")
 
-    def config(self, pathway: str):
+    def config(self, pathway):
+        """
+        Sets the target protein structure file path for calculations.
+
+        Stores the file path in `self.pathway` so subsequent calls to `reset()` 
+        and `calculate_strain_value()` can load the structure into the PyMOL workspace.
+
+        Args:
+            pathway (str): System file path to the target protein structure file 
+                (e.g., PDB, MMCIF, or PyMOL session file).
+        """
         self.pathway = pathway
         print(f"Protein structure file pathway set to: {self.pathway}")
 
@@ -59,42 +63,55 @@ COMMAND OVERVIEW
      
      Examples:
        PyMOL> config data/TTR_alphafold_homotetramer.pdb
-       PyMOL> config /path/to/structure.pdb
 
-  2. calculate_strain <mutation>, [chain]
+  2. calculate_strain <mutation>, [chain], [search_distance], [buffer], [include_h], [use_std_radii]
      Calculates steric overlap and repulsive strain for every rotamer of the specified mutation.
      
      Parameters:
-       - mutation : Standard 3-letter code variant string in <WT><Pos><MUT> format (e.g., Val30Met).
-       - chain    : Target chain selection (default: chain A).
+       - mutation          : Standard 3-letter variant string <WT><Pos><MUT> (e.g., Val30Met).
+       - chain             : Target chain selection (default: chain A).
+       - search_distance   : Neighbor cutoff radius in Å (default: 5.0).
+       - buffer            : Distance tolerance subtracted from overlap in Å (default: 0.4).
+       - include_h         : Regenerates explicit 3D hydrogens via cmd.h_add() (default: True).
+       - use_std_radii     : Uses published Bondi (1964) radii dictionary (default: True).
      
      Examples:
        PyMOL> calculate_strain Val30Met
        PyMOL> calculate_strain Val30Met, chain C
-       PyMOL> calculate_strain Leu55Pro, chain A
+       PyMOL> calculate_strain Leu55Pro, buffer=0.3, include_hydrogen_atoms=False
 
-  3. set_h <on/off>
-     Enables or disables hydrogen atoms in steric strain distance evaluations (default: off).
-     
-     Examples:
-       PyMOL> set_h on
-       PyMOL> set_h off
-
-  4. help
+  3. help
      Displays this documentation message.
 
 ===================================================================================================
 """
         print(help_text)
 
-    def reset(self):
+    def reset(self, include_hydrogen_atoms):
+        """
+        Reloads the target structure and standardizes model protonation state.
+
+        Clears the active PyMOL workspace and reloads the structure file configured 
+        in `self.pathway`. Strips all preexisting hydrogen atoms to eliminate non-standard 
+        PDB formatting or partial protonation, then conditionally rebuilds uniform 3D 
+        hydrogen coordinates using PyMOL's valence geometry engine.
+
+        Args:
+            include_hydrogen_atoms (bool): If True, strips initial hydrogens and regenerates 
+                standardized 3D hydrogen atoms via `cmd.h_add()`. If False, leaves the structure 
+                completely stripped of all hydrogen atoms. Defaults to False.
+
+        Raises:
+            ValueError: If `self.pathway` has not been set via `config()`.
+        """
         if not self.pathway:
             raise ValueError("No PDB file pathway configured. Call the config function first.")
 
         cmd.reinitialize()
         cmd.load(self.pathway)
+        cmd.remove("hydro")
 
-        if self.params.include_hydrogen_atoms:
+        if include_hydrogen_atoms:
             cmd.h_add()
 
     def bool_conversion(self, value: str) -> bool:
@@ -105,12 +122,66 @@ COMMAND OVERVIEW
         else:
             raise ValueError("Invalid input. Please use 'on' or 'off'.")
 
-    def calculate_strain_value(self, mutation: str, chain: str = "chain A") -> list:
+    def calculate_strain_value(
+        self,
+        mutation,
+        chain = "chain A",
+        search_distance = 5.0,
+        buffer = 0.4,
+        include_hydrogen_atoms = False,
+        use_standard_radii = False
+    ):
+        """
+        Calculates steric overlap and quadratic repulsive strain across sidechain rotamers.
+
+        Evaluates potential steric clashes for every rotamer of a specified mutation against 
+        surrounding structural elements in the PDB model. Supports both explicit protonated 
+        models (Bondi radii) and heavy-atom united-atom representations (PyMOL dynamic radii).
+
+        Args:
+            mutation (str): Variant string in <WT><Position><Mutant> format (e.g., 'Val30Met').
+            chain (str, optional): Target chain selection in PyMOL syntax. Defaults to "chain A".
+            search_distance (float | str, optional): Neighbor cutoff radius in Angstroms (Å) 
+                around sidechain atoms for identifying potential clashing partners. Defaults to 5.0.
+            buffer (float | str, optional): Distance tolerance in Angstroms (Å) subtracted 
+                from atomic overlap sum to account for backbone flexibility. Defaults to 0.4.
+            include_hydrogen_atoms (bool | str, optional): If True, adds explicit 3D hydrogen 
+                atoms via `cmd.h_add()` and includes hydrogen clashes in distance loops. 
+                Defaults to False.
+            use_standard_radii (bool | str, optional): If True, uses published Bondi (1964) 
+                explicit Van der Waals radii dictionary (`VDW_RADII_OF_ATOMS`). If False, uses 
+                PyMOL's dynamic united-atom radii (`atom.vdw`). Defaults to False.
+
+        Returns:
+            list[list]: Matrix of per-rotamer evaluation results where each row contains:
+                [
+                    rotamer_number (int),
+                    statistical_frequency (str),
+                    total_strain (float),
+                    protein_strain (float),
+                    nucleic_strain (float),
+                    organic_strain (float),
+                    inorganic_strain (float),
+                    solvent_strain (float),
+                    other_strain (float)
+                ]
+
+        Raises:
+            ValueError: If `mutation` string format is invalid, amino acid codes are unrecognised,
+                or target residue name does not match wild-type sequence at position.
+            KeyError: If specified residue position or chain is missing from loaded structure.
+        """
+
+        search_distance = float(search_distance)
+        buffer = float(buffer)
+        include_hydrogen_atoms = self.bool_conversion(str(include_hydrogen_atoms))
+        use_standard_radii = self.bool_conversion(str(use_standard_radii))
+
         start_time = time.perf_counter()
 
-        self.reset()
+        self.reset(include_hydrogen_atoms)
         strain_value_data = []
-        h_filter = "" if self.params.include_hydrogen_atoms else " and not elem H"
+        notes = []
 
         # --- Input Validation ---
         match = re.fullmatch(r"([A-Za-z]{3})(\d+)([A-Za-z]{3})", mutation)
@@ -150,7 +221,7 @@ COMMAND OVERVIEW
                 f"expected {wild_type_residue}, but structure contains {residue_name}."
             )
         
-        # --- Rotamer Validation ---
+        # --- Rotamer Evaluation ---
         cmd.wizard("mutagenesis")
         cmd.get_wizard().do_select(residue)
         cmd.get_wizard().set_mode(mutant_residue)
@@ -159,38 +230,51 @@ COMMAND OVERVIEW
 
         for rotamer_number in range(1, num_rotamers + 1):
 
+            self.reset(include_hydrogen_atoms)
             cmd.wizard("mutagenesis")
             cmd.get_wizard().do_select(residue)
             cmd.get_wizard().set_mode(mutant_residue)
             cmd.frame(rotamer_number)
             raw_frequency = cmd.get_title("mutation", rotamer_number)
-            Statistical_frequency = raw_frequency.strip() if raw_frequency else "N/A"
+            if num_rotamers == 1:
+                Statistical_frequency = "100%" # Default to 100% if only one rotamer is present
+                notes.append(f"No rotamer library entries for {mutation}; single conformation defaulted to 100% frequency.")
+            else:
+                Statistical_frequency = raw_frequency.strip() if raw_frequency else "N/A"
             cmd.get_wizard().apply()
             cmd.set_wizard()
 
-            Total_protein_strain = 0
-            Total_nucleic_strain = 0
+            Total_protein_strain = 0   # (Amino acids)
+            Total_nucleic_strain = 0   # (DNA/RNA)
             Total_organic_strain = 0   # (Ligands/Cofactors)
             Total_inorganic_strain = 0 # (Ions/Metals)
             Total_solvent_strain = 0   # (Water)
             Total_other_strain = 0     # (Other compounds)
 
             # Exclude HA (PyMOL sidechain selection includes backbone H-alpha)
-            model_resi = cmd.get_model(f"{residue} and sidechain and not name HA {h_filter}")
+            model_resi = cmd.get_model(f"{residue} and sidechain and not name HA")
 
             for atom_resi in model_resi.atom:
+
                 x_i, y_i, z_i = atom_resi.coord
 
                 cur_atom = f"model {atom_resi.model} and index {atom_resi.index}"
                 model_surr = cmd.get_model(
-                    f"({cur_atom} around {self.params.search_distance}) "
-                    f"and not (byres ({cur_atom})) {h_filter}"
+                    f"({cur_atom} around {search_distance}) "
+                    f"and not (byres ({cur_atom}))"
                 )
                 for atom_sur in model_surr.atom:
                     x_j, y_j, z_j = atom_sur.coord
 
+                    if use_standard_radii:
+                        atom_resi_radius = self.VDW_RADII_OF_ATOMS.get(atom_resi.symbol)
+                        atom_sur_radius = self.VDW_RADII_OF_ATOMS.get(atom_sur.symbol)
+                    else:
+                        atom_resi_radius = atom_resi.vdw
+                        atom_sur_radius = atom_sur.vdw
+
                     Distance = math.sqrt((x_i - x_j) ** 2 + (y_i - y_j) ** 2 + (z_i - z_j) ** 2)
-                    Overlap = max(0, atom_resi.vdw + atom_sur.vdw - Distance - self.params.buffer)
+                    Overlap = max(0, atom_resi_radius + atom_sur_radius - Distance - buffer)
                     
                     # Quadratic strain model for potential repulsive energy estimation
                     Strain = Overlap ** 2
@@ -229,12 +313,12 @@ COMMAND OVERVIEW
                 Total_solvent_strain,
                 Total_other_strain
             ])
-            self.reset()
 
         cmd.sync()
         cmd.refresh()
         end_time = time.perf_counter()
-        print(f"\nStrain results for {mutation} on {chain} (run_time: {end_time - start_time:.2f}s)")
+
+        print(f"\nStrain results for {mutation} on {chain} (run_time: {end_time - start_time:.2f}s, num_rotamers: {num_rotamers})")
         print("=" * 111)
         print(
             f"{'Rotamer':<8} | {'Frequency':<10} | {'Total':<10} | "
@@ -250,20 +334,15 @@ COMMAND OVERVIEW
             )
         print("=" * 111)
 
+        if notes:
+            for note in notes:
+                print(f"[NOTE]: {note}")
+
         return strain_value_data
-
-    def set_include_hydrogen_atoms(self, include: str):
-        self.params.include_hydrogen_atoms = self.bool_conversion(include)
-
-        if self.params.include_hydrogen_atoms:
-            print("Hydrogen set to on (included in calculation)")
-        else:
-            print("Hydrogen set to off (excluded from calculation)")
 
 # --- Register commands in PyMOL ---
 model = StrainCalculator()
 
 cmd.extend("help", model.help)
 cmd.extend("calculate_strain", model.calculate_strain_value)
-cmd.extend("set_h", model.set_include_hydrogen_atoms)
 cmd.extend("config", model.config)
