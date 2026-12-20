@@ -11,11 +11,11 @@ def main():
     
     # --- Plotting Grid Parameters ---
     CATEGORY = "protein"
-    MAX_VARIANTS_PER_ROW = 30  # Controls chunk size. (e.g., 30 variants / 15 = 2 rows)
+    MAX_VARIANTS_PER_ROW = 15  # Controls chunk size. (e.g., 30 variants / 15 = 2 rows)
 
     print(f"Starting batch analysis on {VARIANT_FILE}...")
     
-    sp.run_pipeline(
+    weighted_means = sp.run_pipeline(
         variant_file_path=VARIANT_FILE,
         structure_path=STRUCTURE_FILE,
         output_path=OUTPUT_IMAGE,
