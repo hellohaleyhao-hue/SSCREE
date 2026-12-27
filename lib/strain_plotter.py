@@ -18,7 +18,8 @@ import matplotlib.ticker as ticker
 from matplotlib.lines import Line2D
 import pandas as pd
 import seaborn as sns
-import lib.sscree as sc
+import lib.sscree_v1 as sc_v1
+import lib.sscree_v2 as sc_v2
 
 CATEGORY_MAP = {
     'total': (2, 'Total Strain', 'Total Steric Overlap Score'),
@@ -51,16 +52,19 @@ def parse_variant_line(line: str, default_chain: str = "chain A") -> tuple[str, 
 
     return variant, chain
 
-
 def get_strain_data(
-    variant_entries: list[str], 
-    col_idx: int, 
-    category_title: str, 
-    default_chain: str = "chain A",
-    search_distance: float = 5.0,
-    buffer: float = 0.4,
-    include_hydrogen_atoms: bool = False,
-    use_standard_radii: bool = False
+    variant_entries: list[str],
+    col_idx: int,
+    category_title: str,
+    model,
+    search_distance: float,
+    buffer: float,
+    include_hydrogen_atoms: bool,
+    use_standard_radii: bool,
+    max_sidechain_angle_change: float,
+    bond_angle_increments: float,
+    model_version: str = "v2",
+    default_chain: str = "chain A"
 ) -> dict:
     strain_data = {}
     print()
@@ -70,14 +74,29 @@ def get_strain_data(
         if not variant:
             continue
 
-        results = sc.model.calculate_strain_value(
-            mutation=variant, 
-            chain=chain,
-            search_distance=search_distance,
-            buffer=buffer,
-            include_hydrogen_atoms=include_hydrogen_atoms,
-            use_standard_radii=use_standard_radii
-        )
+        if model_version == "v1":
+
+            results = model.calculate_strain_value(
+                mutation=variant,
+                chain=chain,
+                search_distance=search_distance,
+                buffer=buffer,
+                include_hydrogen_atoms=include_hydrogen_atoms,
+                use_standard_radii=use_standard_radii
+            )
+
+        elif model_version == "v2":
+
+            results, weighted_strain = model.main(
+                mutation=variant,
+                chain=chain,
+                max_sidechain_angle_change=max_sidechain_angle_change,
+                bond_angle_increments=bond_angle_increments,
+                search_distance=search_distance,
+                buffer=buffer,
+                include_hydrogen_atoms=include_hydrogen_atoms,
+                use_standard_radii=use_standard_radii
+            )
         strain_data[variant] = [[row[0], row[1], row[col_idx]] for row in results]
 
     print(f"\n{category_title} data for current variant chunk:")
@@ -197,9 +216,13 @@ def plot_strain_data(all_strain_data: list[dict], output_path: str, y_axis_label
                 )
 
             ax.legend(
-                handles=legend_handles, title="Frequency", bbox_to_anchor=(1.02, 1),
-                loc="upper left", borderaxespad=0, frameon=True,
-                facecolor='white', framealpha=0.85
+                handles=legend_handles,
+                title="Frequency",
+                loc="upper right",
+                borderaxespad=0.5,
+                frameon=True,
+                facecolor="white",
+                framealpha=0.85
             )
 
     fig.subplots_adjust(left=0.08, right=0.88, top=0.93, bottom=0.08, hspace=0.13)
@@ -213,15 +236,26 @@ def run_pipeline(
     variant_file_path: str,
     structure_path: str,
     output_path: str,
-    strain_category: str = 'protein',
-    default_chain: str = 'chain A',
-    max_variants_per_row: int = 15,
-    search_distance: float = 5.0,
-    buffer: float = 0.4,
-    include_hydrogen_atoms: bool = False,
-    use_standard_radii: bool = False
+    search_distance: float,
+    buffer: float,
+    include_hydrogen_atoms: bool,
+    use_standard_radii: bool,
+    max_sidechain_angle_change: float,
+    bond_angle_increments: float,
+    model_version: str = "v2",
+    strain_category: str = "protein",
+    default_chain: str = "chain A",
+    max_variants_per_row: int = 15
 ) -> dict:
-    sc.model.config(structure_path)
+
+    if model_version == "v1":
+        model = sc_v1.model
+    elif model_version == "v2":
+        model = sc_v2.model
+    else:
+        raise ValueError(f"Unsupported model version: {model_version}")
+
+    model.config(structure_path)
 
     category_key = strain_category.lower()
     if category_key not in CATEGORY_MAP:
@@ -241,10 +275,18 @@ def run_pipeline(
         print(f"--- Processing Chunk {len(all_strain_data) + 1} ({len(chunk)} variants) ---")
         
         chunk_data = get_strain_data(
-            variant_entries=chunk, col_idx=col_idx, category_title=category_title,
-            default_chain=default_chain, search_distance=search_distance,
-            buffer=buffer, include_hydrogen_atoms=include_hydrogen_atoms,
-            use_standard_radii=use_standard_radii
+            variant_entries=chunk,
+            col_idx=col_idx,
+            category_title=category_title,
+            default_chain=default_chain,
+            search_distance=search_distance,
+            buffer=buffer,
+            include_hydrogen_atoms=include_hydrogen_atoms,
+            use_standard_radii=use_standard_radii,
+            model=model,
+            model_version=model_version,
+            max_sidechain_angle_change=max_sidechain_angle_change,
+            bond_angle_increments=bond_angle_increments
         )
         all_strain_data.append(chunk_data)
 
